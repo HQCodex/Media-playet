@@ -1,7 +1,9 @@
 package com.hqcodex.hqplayer;
 
 import android.Manifest;
+import android.content.ContentUris;
 import android.content.Intent;
+import android.net.Uri;
 import android.content.pm.PackageManager;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
@@ -72,7 +74,7 @@ public class MediaScanPlugin extends Plugin {
             JSArray songs = new JSArray();
             String[] ap = {
                 MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM,
-                MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.DATA
+                MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.DATA, MediaStore.Audio.Media._ID
             };
             try (Cursor c = getContext().getContentResolver().query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, ap,
@@ -87,6 +89,7 @@ public class MediaScanPlugin extends Plugin {
                     o.put("album", c.getString(2));
                     o.put("duration", c.getLong(3) / 1000.0);
                     o.put("path", path);
+                    o.put("mid", c.getLong(5));
                     songs.put(o);
                 }
             }
@@ -143,7 +146,7 @@ public class MediaScanPlugin extends Plugin {
             boolean video = Boolean.TRUE.equals(call.getBoolean("video", false));
             if (path != null) {
                 File out = new File(getContext().getCacheDir(), (video ? "v_" : "a_") + Integer.toHexString(path.hashCode()) + ".jpg");
-                File none = new File(out.getPath() + ".none");
+                File none = new File(out.getPath() + ".n2");
                 if (!out.exists() && !none.exists()) {
                     Bitmap b = null;
                     try {
@@ -173,6 +176,29 @@ public class MediaScanPlugin extends Plugin {
                             }
                         }
                     } catch (Exception ignored) {
+                    }
+                    if (b == null && !video) {
+                        long mid = call.getLong("mid", 0L);
+                        if (mid > 0 && Build.VERSION.SDK_INT >= 29) {
+                            try {
+                                Uri u = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mid);
+                                b = getContext().getContentResolver().loadThumbnail(u, new Size(512, 512), null);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        if (b == null) {
+                            File dir = new File(path).getParentFile();
+                            String[] names = { "cover.jpg", "folder.jpg", "albumart.jpg", "front.jpg", "Cover.jpg", "Folder.jpg", "AlbumArt.jpg", "cover.png", "folder.png" };
+                            if (dir != null) {
+                                for (String nm : names) {
+                                    File f = new File(dir, nm);
+                                    if (f.exists()) {
+                                        b = sampled(f.getPath());
+                                        if (b != null) break;
+                                    }
+                                }
+                            }
+                        }
                     }
                     if (b != null) {
                         try (FileOutputStream fo = new FileOutputStream(out)) {
@@ -231,5 +257,20 @@ public class MediaScanPlugin extends Plugin {
         } catch (Exception ignored) {
         }
         call.resolve();
+    }
+
+    private Bitmap sampled(String path) {
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, o);
+            int s = 1;
+            while (o.outWidth / s > 600) s *= 2;
+            BitmapFactory.Options o2 = new BitmapFactory.Options();
+            o2.inSampleSize = s;
+            return BitmapFactory.decodeFile(path, o2);
+        } catch (Exception e) {
+            return null;
+        }
     }
 }
