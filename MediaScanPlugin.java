@@ -1,7 +1,19 @@
 package com.hqcodex.hqplayer;
 
 import android.Manifest;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import android.content.pm.ActivityInfo;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.media.MediaMetadataRetriever;
+import android.media.ThumbnailUtils;
+import android.util.Size;
+import java.io.File;
+import java.io.FileOutputStream;
 import android.os.Build;
 import android.provider.MediaStore;
 
@@ -108,5 +120,116 @@ public class MediaScanPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("scan failed: " + e.getMessage());
         }
+    }
+
+    /** Sets screen orientation: auto, portrait or landscape. */
+    @PluginMethod
+    public void orient(PluginCall call) {
+        String m = call.getString("mode", "auto");
+        int v = ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
+        if ("portrait".equals(m)) v = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
+        else if ("landscape".equals(m)) v = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        final int fv = v;
+        getActivity().runOnUiThread(() -> getActivity().setRequestedOrientation(fv));
+        call.resolve();
+    }
+
+    /** Creates a cached JPEG thumbnail (video frame or embedded album art). */
+    @PluginMethod
+    public void thumb(PluginCall call) {
+        JSObject r = new JSObject();
+        try {
+            String path = call.getString("path");
+            boolean video = Boolean.TRUE.equals(call.getBoolean("video", false));
+            if (path != null) {
+                File out = new File(getContext().getCacheDir(), (video ? "v_" : "a_") + Integer.toHexString(path.hashCode()) + ".jpg");
+                File none = new File(out.getPath() + ".none");
+                if (!out.exists() && !none.exists()) {
+                    Bitmap b = null;
+                    try {
+                        if (video) {
+                            if (Build.VERSION.SDK_INT >= 29) {
+                                b = ThumbnailUtils.createVideoThumbnail(new File(path), new Size(480, 270), null);
+                            } else {
+                                b = ThumbnailUtils.createVideoThumbnail(path, MediaStore.Video.Thumbnails.MINI_KIND);
+                            }
+                        } else {
+                            MediaMetadataRetriever mr = new MediaMetadataRetriever();
+                            try {
+                                mr.setDataSource(path);
+                                byte[] p = mr.getEmbeddedPicture();
+                                if (p != null) {
+                                    BitmapFactory.Options o = new BitmapFactory.Options();
+                                    o.inJustDecodeBounds = true;
+                                    BitmapFactory.decodeByteArray(p, 0, p.length, o);
+                                    int s = 1;
+                                    while (o.outWidth / s > 600) s *= 2;
+                                    BitmapFactory.Options o2 = new BitmapFactory.Options();
+                                    o2.inSampleSize = s;
+                                    b = BitmapFactory.decodeByteArray(p, 0, p.length, o2);
+                                }
+                            } finally {
+                                mr.release();
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    if (b != null) {
+                        try (FileOutputStream fo = new FileOutputStream(out)) {
+                            b.compress(Bitmap.CompressFormat.JPEG, 80, fo);
+                        }
+                    } else {
+                        none.createNewFile();
+                    }
+                }
+                if (out.exists()) r.put("path", out.getAbsolutePath());
+            }
+        } catch (Exception ignored) {
+        }
+        call.resolve(r);
+    }
+
+    public static MediaScanPlugin inst;
+
+    @Override
+    public void load() {
+        inst = this;
+    }
+
+    void emitAction(String action, double pos) {
+        JSObject o = new JSObject();
+        o.put("action", action);
+        o.put("pos", pos);
+        notifyListeners("mediaAction", o);
+    }
+
+    /** Shows or updates the media notification card (title, artwork, controls). */
+    @PluginMethod
+    public void mediaShow(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(getContext(), "android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(getActivity(), new String[] { "android.permission.POST_NOTIFICATIONS" }, 77);
+        }
+        Intent i = new Intent(getContext(), MediaNotifService.class).setAction("hq.show")
+            .putExtra("title", call.getString("title", ""))
+            .putExtra("artist", call.getString("artist", ""))
+            .putExtra("art", call.getString("art", ""))
+            .putExtra("playing", Boolean.TRUE.equals(call.getBoolean("playing", false)))
+            .putExtra("video", Boolean.TRUE.equals(call.getBoolean("video", false)))
+            .putExtra("pos", call.getDouble("pos", 0.0).doubleValue())
+            .putExtra("dur", call.getDouble("dur", 0.0).doubleValue());
+        try {
+            ContextCompat.startForegroundService(getContext(), i);
+        } catch (Exception ignored) {
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void mediaHide(PluginCall call) {
+        try {
+            getContext().startService(new Intent(getContext(), MediaNotifService.class).setAction("hq.hide"));
+        } catch (Exception ignored) {
+        }
+        call.resolve();
     }
 }
