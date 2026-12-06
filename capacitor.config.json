@@ -1,0 +1,7 @@
+{
+  "appId": "com.hqcodex.hqplayer",
+  "appName": "HQ Player",
+  "webDir": "www",
+  "backgroundColor": "#0B0B12",
+  "android": { "allowMixedContent": false }
+}
